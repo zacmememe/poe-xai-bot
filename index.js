@@ -20,7 +20,7 @@ function sendSSE(res, event, data) {
     }
 }
 
-async function streamResponse(res, message) {
+async function streamResponse(res, messages) {
     try {
         log('Starting streaming API call');
 
@@ -33,10 +33,7 @@ async function streamResponse(res, message) {
             },
             data: {
                 model: "grok-beta",
-                messages: [{
-                    role: 'user',
-                    content: message
-                }],
+                messages: messages,
                 stream: true,
                 temperature: 0.7
             },
@@ -105,6 +102,11 @@ async function streamResponse(res, message) {
                     }
                 }
 
+                // 发送建议回复
+                sendSSE(res, 'suggested_reply', { text: '告诉我更多信息' });
+                sendSSE(res, 'suggested_reply', { text: '这很有趣' });
+                sendSSE(res, 'suggested_reply', { text: '换个话题' });
+
                 // 完成流式传输
                 sendSSE(res, 'done', {});
                 resolve();
@@ -123,21 +125,22 @@ async function streamResponse(res, message) {
     }
 }
 
-app.post('/', async (req, res) => {
-    if (req.body.type !== 'query') {
-        return res.json({ status: 'ok' });
-    }
-
+async function handleQuery(req, res) {
     // 设置响应头
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
 
     try {
-        const message = req.body.query?.[req.body.query.length - 1]?.content;
-        if (!message) {
-            throw new Error('No message content');
+        const conversation = req.body.query;
+        if (!conversation || conversation.length === 0) {
+            throw new Error('No query in request');
         }
+
+        const messages = conversation.map(message => ({
+            role: message.role === 'bot' ? 'assistant' : message.role,
+            content: message.content
+        }));
 
         // 发送初始事件
         sendSSE(res, 'meta', {
@@ -151,7 +154,7 @@ app.post('/', async (req, res) => {
         });
         
         // 开始流式响应
-        await streamResponse(res, message);
+        await streamResponse(res, messages);
 
     } catch (error) {
         log('Error:', error.message);
@@ -159,11 +162,37 @@ app.post('/', async (req, res) => {
         if (!res.writableEnded) {
             sendSSE(res, 'error', {
                 text: `错误: ${error.message}`,
-                allow_retry: true
+                allow_retry: true,
+                error_type: 'user_caused_error',
+                raw_response: error
             });
             sendSSE(res, 'done', {});
         }
         res.end();
+    }
+}
+
+function handleSettings(req, res) {
+    res.json({
+        "allow_attachments": true,
+        "introduction_message": "你好！我是一个使用 Grok API 的 Poe 机器人。给我发消息开始吧！"
+    });
+}
+
+app.post('/', async (req, res) => {
+    const { type } = req.body;
+
+    switch (type) {
+        case 'query':
+            await handleQuery(req, res);
+            break;
+        case 'settings':
+            handleSettings(req, res);
+            break;
+        default:
+            log(`Unknown request type: ${type}`);
+            res.status(501).json({ error: 'Not Implemented' });
+            break;
     }
 });
 
